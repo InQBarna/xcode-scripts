@@ -265,6 +265,12 @@ def iq_device_type(requested = nil)
   found
 end
 
+# Jenkins job names can have '/', '%2F', spaces...: the result ends up in simctl and xcodebuild arguments
+def iq_simulator_suffix(job_name, build_number)
+  job = job_name.to_s.gsub(/[^A-Za-z0-9._-]/, '_')[0, 40]
+  [job.empty? ? nil : job, build_number.to_s[-1]].compact.join(' - ')
+end
+
 # Returns {name:, runtime:, udid:, created:}. Creates (or resets) a dedicated simulator when running on Jenkins.
 def iq_prepare_simulator
   runtime = iq_ios_runtime(ENV['RUNTIME'])
@@ -272,7 +278,7 @@ def iq_prepare_simulator
   sim = { name: device['name'], runtime: runtime['version'], udid: nil, created: false }
   return sim if ENV['BUILD_NUMBER'].to_s.empty?
 
-  suffix = [ENV['JOB_NAME'], ENV['BUILD_NUMBER'][-1]].compact.join(' - ')
+  suffix = iq_simulator_suffix(ENV['JOB_NAME'], ENV['BUILD_NUMBER'])
   sim[:name] = "#{device['name']} - #{suffix}"
   existing = (iq_simctl_json('devices')['devices'][runtime['identifier']] || []).find { |d| d['name'] == sim[:name] }
   if existing
@@ -344,24 +350,38 @@ def iq_build_for_simulator(schemename:, xcprojname:, sim:, for_testing:, derived
         xcargs: 'clean',
         derived_data_path: derived_data)
   end
-  iq_check_warnings(File.join(log_dir, "#{xcprojname}-#{schemename}.log"))
+  iq_check_warnings(iq_find_build_log(log_dir))
 end
 
-def iq_touch_report(path)
+# fastlane names the log <project>-<scheme>.log, but not always the same project name (seen on Jenkins),
+# so take the log that is there
+def iq_find_build_log(log_dir)
+  logs = Dir.glob(File.join(log_dir, '*.log'))
+  UI.user_error!("Build log not found in #{log_dir}") if logs.empty?
+  logs.max_by { |f| File.mtime(f) }
+end
+
+# A well-formed but empty result file (a 0 byte file makes the JUnit / Cobertura plugins fail to parse it)
+def iq_write_empty_report(path)
   FileUtils.mkdir_p(File.dirname(path))
-  FileUtils.touch(path)
+  content = if path.end_with?('cobertura.xml')
+              %(<?xml version="1.0" encoding="UTF-8"?>\n<coverage line-rate="1" branch-rate="0" lines-covered="0" lines-valid="0" branches-covered="0" branches-valid="0" complexity="0" version="1" timestamp="#{Time.now.to_i}">\n  <sources/>\n  <packages/>\n</coverage>\n)
+            else
+              %(<?xml version="1.0" encoding="UTF-8"?>\n<testsuites tests="0" failures="0"/>\n)
+            end
+  File.write(path, content)
 end
 
 # Builds the app for the simulator and fails if there are warnings.
-# Touches the CI result files (coverage / junit) so CI publishers do not complain.
+# Writes empty (but valid) CI result files (coverage / junit) so CI publishers do not complain.
 def iq_build(schemename:, xcprojname:)
   derived_data = File.join(iq_root, 'deriveddata')
   sim = iq_prepare_simulator
   begin
     iq_build_for_simulator(schemename: schemename, xcprojname: xcprojname, sim: sim, for_testing: false, derived_data: derived_data)
-    iq_touch_report(File.join(iq_root, 'coverage', 'cobertura.xml'))
-    iq_touch_report(File.join(iq_root, 'fastlane', 'test_output', 'report.junit'))
-    iq_touch_report(File.join(iq_root, 'fastlane', 'test_output_ui', 'report.junit'))
+    iq_write_empty_report(File.join(iq_root, 'coverage', 'cobertura.xml'))
+    iq_write_empty_report(File.join(iq_root, 'fastlane', 'test_output', 'report.junit'))
+    iq_write_empty_report(File.join(iq_root, 'fastlane', 'test_output_ui', 'report.junit'))
   ensure
     iq_cleanup_simulator(sim)
     FileUtils.rm_rf(derived_data)
@@ -408,11 +428,11 @@ def iq_test(schemename:, xcprojname:, test_target:, ui_test_target: '', concurre
     end
     unit_xcresult = iq_find_xcresult(unit_output)
     iq_junit_from_xcresult(unit_xcresult, unit_output)
-    iq_cobertura_from_xcresult(unit_xcresult, File.join(iq_root, 'coverage', 'cobertura.xml'), ignore: coverage_ignore) if unit_xcresult && unit_error.nil?
+    iq_cobertura_from_xcresult(unit_xcresult, File.join(iq_root, 'coverage', 'cobertura.xml'), ignore: coverage_ignore) if unit_xcresult
     raise unit_error unless unit_error.nil?
 
     if ui_test_target.to_s.empty?
-      iq_touch_report(File.join(ui_output, 'report.junit'))
+      iq_write_empty_report(File.join(ui_output, 'report.junit'))
     else
       xcargs = concurrent_ui_tests ? '-parallel-testing-enabled YES -parallel-testing-worker-count 3' : '-parallel-testing-enabled NO'
       scan(project: project,
@@ -446,7 +466,7 @@ def iq_junit_from_xcresult(xcresult, dir)
   report = File.join(dir, 'report.junit')
   if xcresult.nil?
     UI.important("No xcresult found in #{dir}, writing an empty junit report")
-    return iq_touch_report(report)
+    return iq_write_empty_report(report)
   end
   trainer(path: xcresult, output_directory: dir, output_filename: 'report.junit', fail_build: false)
 end
@@ -521,11 +541,17 @@ def iq_resolve_path(path)
   File.exist?(from_root) ? from_root : path
 end
 
+# An environment variable counts only when it is not empty (an unset CI secret arrives as '')
+def iq_env(name, default = nil)
+  value = ENV[name].to_s
+  value.empty? ? default : value
+end
+
 def iq_asc_api_key(key_id: '', issuer_id: '', key_filepath: nil)
-  content = ENV['ASC_KEY_P8'].to_s.empty? ? nil : ENV['ASC_KEY_P8']
+  content = iq_env('ASC_KEY_P8')
   app_store_connect_api_key(
-    key_id: ENV['ASC_KEY_ID'] || key_id,
-    issuer_id: ENV['ASC_ISSUER_ID'] || issuer_id,
+    key_id: iq_env('ASC_KEY_ID', key_id),
+    issuer_id: iq_env('ASC_ISSUER_ID', issuer_id),
     key_content: content,
     key_filepath: content ? nil : iq_resolve_path(key_filepath),
     in_house: false
@@ -569,18 +595,21 @@ def iq_check_certs(warn_days:, strict:)
   identifiers = iq_match_identifiers
   names = identifiers.flat_map { |id| %w[Development AdHoc AppStore].map { |type| /\Amatch #{type} #{Regexp.escape(id)}( \d+)?\z/ } }
 
+  # Only the match profiles of this project and the certificates they use: an old expired certificate of the
+  # team that nothing here uses must not make a strict (weekly CI) check fail forever
   rows = []
-  Spaceship::ConnectAPI::Certificate.all.each do |cert|
-    status, days = iq_expiry_status(cert.expiration_date, warn_days: warn_days)
-    rows << { kind: 'certificate', name: "#{cert.display_name || cert.name} (#{cert.certificate_type})", expires: cert.expiration_date, status: status, days: days }
-  end
-  Spaceship::ConnectAPI::Profile.all.select { |p| names.any? { |n| n.match?(p.name.to_s) } }.each do |profile|
+  profiles = Spaceship::ConnectAPI::Profile.all.select { |p| names.any? { |n| n.match?(p.name.to_s) } }
+  profiles.each do |profile|
     status, days = iq_expiry_status(profile.expiration_date, warn_days: warn_days)
     status = :invalid if profile.profile_state.to_s == 'INVALID'
     rows << { kind: 'profile', name: profile.name, expires: profile.expiration_date, status: status, days: days }
   end
+  profiles.flat_map(&:fetch_all_certificates).uniq(&:id).each do |cert|
+    status, days = iq_expiry_status(cert.expiration_date, warn_days: warn_days)
+    rows << { kind: 'certificate', name: "#{cert.display_name || cert.name} (#{cert.certificate_type})", expires: cert.expiration_date, status: status, days: days }
+  end
 
-  UI.user_error!('No certificates or profiles found for the Matchfile app identifiers') if rows.empty?
+  UI.user_error!('No match profiles found for the Matchfile app identifiers') if rows.empty?
   rows.sort_by { |r| [r[:kind], r[:days]] }.each do |r|
     line = format('%-12s %-60s expires %s (%s)', r[:kind], r[:name], r[:expires].to_s[0, 10],
                   r[:status] == :invalid ? 'INVALID' : (r[:days] < 0 ? "expired #{-r[:days]} days ago" : "#{r[:days]} days left"))

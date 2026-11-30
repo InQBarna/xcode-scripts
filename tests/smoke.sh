@@ -67,6 +67,7 @@ check "...and says how to use it" grep -q "Use bump:patch|minor|major or version
 step "scripts/build.sh (build only)"
 if ./scripts/build.sh > "$WORK/build.log" 2>&1; then pass "build succeeds"; else fail "build succeeds"; tail -30 "$WORK/build.log"; fi
 check "deriveddata cleaned up" test ! -d deriveddata
+check "build-only result files are valid XML, not empty" bash -c 'xmllint --noout coverage/cobertura.xml fastlane/test_output/report.junit fastlane/test_output_ui/report.junit'
 
 step "INTENT=test scripts/build.sh (build + unit tests + UI tests)"
 if INTENT=test ./scripts/build.sh > "$WORK/test.log" 2>&1; then pass "test run succeeds"; else fail "test run succeeds"; tail -40 "$WORK/test.log"; fi
@@ -98,8 +99,11 @@ final class FailingTests: XCTestCase {
 }
 SW
 xcodegen generate > /dev/null || die "xcodegen failed"
+rm -rf coverage
 if INTENT=test ./scripts/build.sh > "$WORK/failing.log" 2>&1; then fail "failing test fails the lane"; else pass "failing test fails the lane"; fi
+check "the lane failed because of the test, not something else" grep -q "Tests have failed" "$WORK/failing.log"
 check "junit reports the failure" grep -q "testFailsOnPurpose" fastlane/test_output/report.junit
+check "coverage is written even though a test failed" test -s coverage/cobertura.xml
 rm SampleAppTests/FailingTests.swift
 
 echo

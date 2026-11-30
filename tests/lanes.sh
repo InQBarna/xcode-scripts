@@ -30,8 +30,10 @@ require 'spaceship'
 
 # --- stubs: no Apple account needed ---
 def iq_connect_token; end
-FakeCert = Struct.new(:display_name, :name, :certificate_type, :expiration_date)
-FakeProfile = Struct.new(:name, :expiration_date, :profile_state)
+FakeCert = Struct.new(:id, :display_name, :name, :certificate_type, :expiration_date)
+FakeProfile = Struct.new(:name, :expiration_date, :profile_state, :certs) do
+  def fetch_all_certificates; certs || []; end
+end
 FakeDevice = Struct.new(:udid, :name, :platform, :status)
 def fake_portal(certs: [], profiles: [], devices: [])
   Spaceship::ConnectAPI::Certificate.define_singleton_method(:all) { |**| certs }
@@ -49,20 +51,72 @@ platform :ios do
   end
 
   lane :t_certs_healthy do |o|
-    fake_portal(certs: [FakeCert.new('Apple Distribution', nil, 'IOS_DISTRIBUTION', days(200))],
-                profiles: [FakeProfile.new('match AppStore com.example.app', days(200), 'ACTIVE'),
-                           FakeProfile.new('someone elses profile', days(-5), 'INVALID')])
+    cert = FakeCert.new('C1', 'Apple Distribution', nil, 'IOS_DISTRIBUTION', days(200))
+    fake_portal(profiles: [FakeProfile.new('match AppStore com.example.app', days(200), 'ACTIVE', [cert]),
+                           FakeProfile.new('match Development com.example.app', days(200), 'ACTIVE', [cert]),
+                           FakeProfile.new('someone elses profile', days(-5), 'INVALID', [])])
     rows = iq_check_certs(warn_days: 30, strict: true)
-    UI.user_error!("unrelated profile was listed: #{rows.map { |r| r[:name] }}") unless rows.count == 2
+    UI.user_error!("expected 2 profiles + 1 shared certificate, got: #{rows.map { |r| r[:name] }}") unless rows.count == 3
+  end
+  # An old expired certificate of the team that no profile of the project uses must not fail a strict check
+  lane :t_certs_unrelated_expired do
+    used = FakeCert.new('C1', 'Apple Distribution', nil, 'IOS_DISTRIBUTION', days(200))
+    old = FakeCert.new('C0', 'Old Developer', nil, 'IOS_DEVELOPMENT', days(-400))
+    fake_portal(certs: [used, old], profiles: [FakeProfile.new('match AppStore com.example.app', days(200), 'ACTIVE', [used])])
+    rows = iq_check_certs(warn_days: 30, strict: true)
+    UI.user_error!('the unrelated certificate was listed') if rows.any? { |r| r[:name].include?('Old Developer') }
   end
   lane :t_certs_expiring do |o|
-    fake_portal(certs: [FakeCert.new('Apple Distribution', nil, 'IOS_DISTRIBUTION', days(10))],
-                profiles: [FakeProfile.new('match AppStore com.example.app', days(200), 'ACTIVE')])
+    cert = FakeCert.new('C1', 'Apple Distribution', nil, 'IOS_DISTRIBUTION', days(10))
+    fake_portal(profiles: [FakeProfile.new('match AppStore com.example.app', days(200), 'ACTIVE', [cert])])
     iq_check_certs(warn_days: 30, strict: iq_true?(o[:strict]))
   end
   lane :t_certs_invalid do
-    fake_portal(certs: [], profiles: [FakeProfile.new('match AdHoc com.example.app 1732', days(200), 'INVALID')])
+    fake_portal(profiles: [FakeProfile.new('match AdHoc com.example.app 1732', days(200), 'INVALID', [])])
     iq_check_certs(warn_days: 30, strict: true)
+  end
+
+  # an empty CI secret arrives as '' and must not win over the arguments
+  lane :t_asc_env do
+    ENV['ASC_KEY_ID'] = ''
+    ENV['ASC_ISSUER_ID'] = ''
+    ENV['ASC_KEY_P8'] = ''
+    iq_asc_api_key(key_id: 'FROM_ARGS', issuer_id: 'ISSUER_ARGS', key_filepath: File.join(iq_root, 'AuthKey_T.p8'))
+    ctx = lane_context[SharedValues::APP_STORE_CONNECT_API_KEY]
+    UI.user_error!("empty env won: #{ctx[:key_id]} / #{ctx[:issuer_id]}") unless ctx[:key_id] == 'FROM_ARGS' && ctx[:issuer_id] == 'ISSUER_ARGS'
+    ENV['ASC_KEY_ID'] = 'FROM_ENV'
+    iq_asc_api_key(key_id: 'FROM_ARGS', issuer_id: 'ISSUER_ARGS', key_filepath: File.join(iq_root, 'AuthKey_T.p8'))
+    UI.user_error!('a real env var must win') unless lane_context[SharedValues::APP_STORE_CONNECT_API_KEY][:key_id] == 'FROM_ENV'
+  end
+
+  lane :t_build_log do
+    dir = File.join(iq_root, 'logs')
+    FileUtils.rm_rf(dir)
+    begin
+      iq_find_build_log(dir)
+      UI.user_error!('should fail without logs')
+    rescue FastlaneCore::Interface::FastlaneError => e
+      raise if e.message == 'should fail without logs'
+    end
+    FileUtils.mkdir_p(dir)
+    File.write(File.join(dir, 'App-Scheme.log'), 'x')
+    UI.user_error!('log not found by any name') unless iq_find_build_log(dir).end_with?('App-Scheme.log')
+    File.write(File.join(dir, 'Other-Scheme.log'), 'y')
+    FileUtils.touch(File.join(dir, 'Other-Scheme.log'), mtime: Time.now + 60)
+    UI.user_error!('should take the newest') unless iq_find_build_log(dir).end_with?('Other-Scheme.log')
+  end
+
+  lane :t_sim_suffix do
+    got = iq_simulator_suffix('folder/My Job%2Fmain', '12')
+    UI.user_error!("got #{got}") unless got == 'folder_My_Job_2Fmain - 2'
+    UI.user_error!('nil job') unless iq_simulator_suffix(nil, '7') == '7'
+    UI.user_error!('quotes') if iq_simulator_suffix("a'b,c;d", '1') =~ /['",;]/
+    UI.user_error!('long') unless iq_simulator_suffix('x' * 100, '1').length <= 44
+  end
+
+  lane :t_empty_reports do
+    iq_write_empty_report(File.join(iq_root, 'out', 'cobertura.xml'))
+    iq_write_empty_report(File.join(iq_root, 'out', 'report.junit'))
   end
 
   lane :t_devices do |o|
@@ -137,12 +191,25 @@ ok_lane t_expiry
 step "check_certs"
 ok_lane t_certs_healthy
 out_has "Nothing expires in the next 30 days"
+ok_lane t_certs_unrelated_expired
 ok_lane t_certs_expiring strict:false
 out_has "renew_certs"
 fails_lane t_certs_expiring strict:true
 out_has "Certificates need renewal"
 fails_lane t_certs_invalid
 out_has "INVALID"
+
+step "ASC key from the environment"
+openssl ecparam -name prime256v1 -genkey -noout 2>/dev/null | openssl pkcs8 -topk8 -nocrypt -out AuthKey_T.p8 2>/dev/null
+ok_lane t_asc_env
+
+step "build log, simulator name, empty reports"
+ok_lane t_build_log
+ok_lane t_sim_suffix
+ok_lane t_empty_reports
+for f in out/cobertura.xml out/report.junit; do
+    if xmllint --noout "$f" 2>/dev/null; then pass "$f is well-formed XML"; else fail "$f is not well-formed XML"; fi
+done
 
 step "sync_devices"
 ok_lane t_devices dry_run:true

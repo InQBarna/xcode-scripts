@@ -9,7 +9,7 @@ Breaking: generated projects are now SPM-only, and the repo moved to GitHub.
 - Removed CocoaPods: no `pod init`/`pod install`, no Podfile/workspace lookup; build uses `-project`. 
 - Homebrew prefix detected (Apple Silicon), bash shebangs, `exit 1` instead of `exit -1`.
 - `build.sh`: simulator runtime and device default to the newest installed ones (override with `RUNTIME`, `DEVICE`).
-- `CommonFastfile`: removed `compileBitcode`, `fastlane_version` raised to 2.220.0.
+- `CommonFastfile`: removed `compileBitcode`, `fastlane_version` raised to 2.242.0 (the lowest version tested).
 - Build/test logic moved from the generated `build.sh` into shared lanes: `iq_build` / `iq_test` helpers in `CommonFastfile`, `build` and `test` lanes in the generated Fastfile. `build.sh` is now a thin wrapper. Warnings from Swift packages no longer count. Fixed `build.sh` bugs (inverted `JOB_NAME` check, UI tests run against a non-existent target).
 - Generated `.gitignore` also ignores build/test artifacts and `fastlane/AuthKey_*.p8` / `fastlane/.env*`; this repo got a `.gitignore`.
 - CI templates in `templates/` (GitHub Actions `ci.yml` and `distribute.yml`, `Jenkinsfile`), offered by the generator (`CI_PROVIDER`).
@@ -25,6 +25,8 @@ Breaking: generated projects are now SPM-only, and the repo moved to GitHub.
 - New lanes: `check_certs` (expiry report, `strict:true` for CI), `sync_devices` (devices.txt from the portal with the API key), `lint` (SwiftLint / SwiftFormat), and `bump_version` in the generated Fastfile (`iq_bump_version`). `tests/lanes.sh` tests them with stubs; `tests/smoke.sh` runs `bump_version` for real.
 - `setup.sh` installs the Ruby even when Homebrew's `ruby-build` is too old to know it (falls back to upstream `ruby-build` as an rbenv plugin); found by the first run on a fresh hosted runner.
 - `scripts/doctor.sh` warns when the locale is not UTF-8 (fastlane crashes with "invalid byte sequence in US-ASCII" when run directly; `build.sh` sets it itself). `tests/smoke.sh` now behaves like a developer shell (UTF-8, rbenv active) and is run locally in a clean environment (`env -i`) to catch assumptions about the machine.
+- Build-only runs write empty but well-formed junit / Cobertura files (a 0 byte file can make the Jenkins plugins fail to parse it). The build log is found by whatever name fastlane gave it, Jenkins job names are sanitized before they go into the simulator name, and an empty `ASC_KEY_ID` / `ASC_ISSUER_ID` (unset CI secret) no longer overrides the Fastfile values.
+- `build.sh` gives fastlane's `xcodebuild -showBuildSettings` 30 seconds instead of 3 (`FASTLANE_XCODEBUILD_SETTINGS_TIMEOUT` to change it): it timed out on a busy machine and the lane died before running anything.
 - `setup_match.sh`: fixed inverted check that tried to re-import the common Fastfile when already present.
 
 ## 1.x

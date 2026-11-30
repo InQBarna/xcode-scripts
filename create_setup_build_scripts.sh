@@ -188,6 +188,9 @@ BUILD_SH=$(cat <<"EOF"
 export LC_ALL=en_US.UTF-8
 export LANG=en_US.UTF-8
 export PATH="$(brew --prefix 2>/dev/null || echo /opt/homebrew)/bin:$PATH"
+# fastlane gives `xcodebuild -showBuildSettings` 3 seconds (x4 retries) by default, too little on a busy or cold CI machine
+export FASTLANE_XCODEBUILD_SETTINGS_TIMEOUT="${FASTLANE_XCODEBUILD_SETTINGS_TIMEOUT:-30}"
+
 # Xcode: XCODE_EXTRA_PATH if set, else the version in .xcode-version (installed by xcinstall/install.sh), else /Applications/Xcode.app
 if [ "$XCODE_EXTRA_PATH" == "" ] && [ -f .xcode-version ]; then
   WANTED_XCODE=`tr -d '[:space:]' < .xcode-version`
