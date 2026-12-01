@@ -33,6 +33,7 @@ pipeline {
             post {
                 always {
                     junit allowEmptyResults: true, testResults: 'fastlane/test_output/report.junit, fastlane/test_output_ui/report.junit'
+                    // build-only runs write no coverage/cobertura.xml; with recordCoverage (Coverage plugin) guard it with fileExists()
                     cobertura autoUpdateHealth: false, autoUpdateStability: false, coberturaReportFile: 'coverage/cobertura.xml', failNoReports: false
                 }
             }

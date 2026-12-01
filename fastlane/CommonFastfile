@@ -361,25 +361,22 @@ def iq_find_build_log(log_dir)
   logs.max_by { |f| File.mtime(f) }
 end
 
-# A well-formed but empty result file (a 0 byte file makes the JUnit / Cobertura plugins fail to parse it)
+# A well-formed but empty junit file (a 0 byte file makes the JUnit plugin fail to parse it).
+# There is no such thing for coverage: the Jenkins Coverage plugin rejects an empty cobertura.xml
+# ("does not contain data"), so build-only runs write no coverage file at all.
 def iq_write_empty_report(path)
   FileUtils.mkdir_p(File.dirname(path))
-  content = if path.end_with?('cobertura.xml')
-              %(<?xml version="1.0" encoding="UTF-8"?>\n<coverage line-rate="1" branch-rate="0" lines-covered="0" lines-valid="0" branches-covered="0" branches-valid="0" complexity="0" version="1" timestamp="#{Time.now.to_i}">\n  <sources/>\n  <packages/>\n</coverage>\n)
-            else
-              %(<?xml version="1.0" encoding="UTF-8"?>\n<testsuites tests="0" failures="0"/>\n)
-            end
-  File.write(path, content)
+  File.write(path, %(<?xml version="1.0" encoding="UTF-8"?>\n<testsuites tests="0" failures="0"/>\n))
 end
 
 # Builds the app for the simulator and fails if there are warnings.
-# Writes empty (but valid) CI result files (coverage / junit) so CI publishers do not complain.
+# Writes empty (but valid) junit files so CI publishers do not complain. No coverage file is written.
 def iq_build(schemename:, xcprojname:)
   derived_data = File.join(iq_root, 'deriveddata')
   sim = iq_prepare_simulator
   begin
     iq_build_for_simulator(schemename: schemename, xcprojname: xcprojname, sim: sim, for_testing: false, derived_data: derived_data)
-    iq_write_empty_report(File.join(iq_root, 'coverage', 'cobertura.xml'))
+    FileUtils.rm_f(File.join(iq_root, 'coverage', 'cobertura.xml')) # a stale one from a previous run would be published
     iq_write_empty_report(File.join(iq_root, 'fastlane', 'test_output', 'report.junit'))
     iq_write_empty_report(File.join(iq_root, 'fastlane', 'test_output_ui', 'report.junit'))
   ensure

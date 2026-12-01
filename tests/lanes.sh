@@ -115,7 +115,6 @@ platform :ios do
   end
 
   lane :t_empty_reports do
-    iq_write_empty_report(File.join(iq_root, 'out', 'cobertura.xml'))
     iq_write_empty_report(File.join(iq_root, 'out', 'report.junit'))
   end
 
@@ -207,7 +206,7 @@ step "build log, simulator name, empty reports"
 ok_lane t_build_log
 ok_lane t_sim_suffix
 ok_lane t_empty_reports
-for f in out/cobertura.xml out/report.junit; do
+for f in out/report.junit; do
     if xmllint --noout "$f" 2>/dev/null; then pass "$f is well-formed XML"; else fail "$f is not well-formed XML"; fi
 done
 

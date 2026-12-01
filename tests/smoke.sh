@@ -67,7 +67,8 @@ check "...and says how to use it" grep -q "Use bump:patch|minor|major or version
 step "scripts/build.sh (build only)"
 if ./scripts/build.sh > "$WORK/build.log" 2>&1; then pass "build succeeds"; else fail "build succeeds"; tail -30 "$WORK/build.log"; fi
 check "deriveddata cleaned up" test ! -d deriveddata
-check "build-only result files are valid XML, not empty" bash -c 'xmllint --noout coverage/cobertura.xml fastlane/test_output/report.junit fastlane/test_output_ui/report.junit'
+check "build-only junit files are valid XML, not empty" bash -c 'xmllint --noout fastlane/test_output/report.junit fastlane/test_output_ui/report.junit'
+check "build-only run writes no coverage file (Coverage plugin rejects an empty one)" test ! -e coverage/cobertura.xml
 
 step "INTENT=test scripts/build.sh (build + unit tests + UI tests)"
 if INTENT=test ./scripts/build.sh > "$WORK/test.log" 2>&1; then pass "test run succeeds"; else fail "test run succeeds"; tail -40 "$WORK/test.log"; fi
