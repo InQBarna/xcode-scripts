@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.0.0 (unreleased)
+## 2.0.0 (2026-12-02)
 
 Breaking: generated projects are now SPM-only, and the repo moved to GitHub.
 
